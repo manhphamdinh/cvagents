@@ -19,13 +19,14 @@ embed_model_vi = "models/vn-embedding-cvjd-vi"  # JD tiếng Việt: tinh chỉn
 max_seq_length = 256
 match_threshold = 0.60        # cosine tối thiểu để coi một yêu cầu dạng câu được đáp ứng (kỹ năng: khớp chính xác / bí danh)
 must_min = 0.75               # luật loại: đáp ứng dưới tỷ lệ này kỹ năng bắt buộc → Không đạt; thiếu một phần → tối đa Cần xem xét lại
-w_fulltext = 1.0               # tương đồng toàn văn CV–JD. Sáu trọng số học trên tập kiểm định cặp âm cùng ngành (results/A_vi_kho và A_en_kho/trong_so_kb4.json, cả hai đều ra toàn văn 1,0: nhãn của bộ dữ liệu không dựa vào kỹ năng). Kỹ năng bắt buộc tác động qua luật must_min. Trước đó: 0.685/0.039/0.038/0.213/0.005/0.021 (cặp âm khác ngành), chọn tay 0.30/0.40/0.10/0.25/0.15/0.10
-w_must = 0.0                   # kỹ năng bắt buộc (vẫn tính và hiển thị, dùng cho luật loại must_min)
-w_nice = 0.0                   # kỹ năng ưu tiên
-w_semantic = 0.0               # tương đồng ngữ nghĩa trung bình theo từng yêu cầu
-w_experience = 0.0
+w_fulltext = 0.85              # tương đồng toàn văn CV–JD. Chọn từ đường đánh đổi (results/A_*_kho/duong_danh_doi.csv, luoi_b_ngu_nghia.csv): S = (1 − b)·toàn văn + b·bắt buộc, có luật must_min; b = 0,15 là trọng số kỹ năng bắt buộc lớn nhất mà AP giảm ≤ 0,02 ở cả hai ngôn ngữ (VI −0,010, EN −0,015). Trọng số học tự do trên tập kiểm định: VI toàn văn 0,96 / học vấn 0,03, EN toàn văn 0,86 / ngữ nghĩa 0,10 (trong_so_kb4.json); trước đó chọn tay 0.30/0.40/0.10/0.25/0.15/0.10
+w_must = 0.15                  # kỹ năng bắt buộc: tỷ lệ kỹ năng bắt buộc đáp ứng (mỗi kỹ năng 1/n), kèm luật loại must_min
+nice_bonus_per_skill = 0.02    # kỹ năng ưu tiên là điểm cộng ngoài trung bình có trọng số: mỗi kỹ năng ưu tiên đáp ứng cộng chừng này vào S
+nice_bonus_cap = 0.06          # tổng điểm cộng kỹ năng ưu tiên tối đa (đạt trần khi đáp ứng 3 kỹ năng ưu tiên); S không vượt quá 1
+w_semantic = 0.0               # ngữ nghĩa theo từng yêu cầu: không tính vào điểm (EN +0,003 AP, VI làm bộ phân loại sụp khi ≥ 0,1); chỉ dùng làm bằng chứng giải thích
+w_experience = 0.0             # kinh nghiệm, học vấn: không tính vào điểm, chỉ hiển thị để tham khảo (luật mềm "chưa đạt → Cần xem xét lại" làm giảm precision, xem Chương 3)
 w_education = 0.0
-pass_threshold = 0.589        # điểm tổng tối thiểu để vào danh sách phù hợp: F1 lớn nhất của KB4 trên tập kiểm định tiếng Việt, cặp dương medium/strong + cặp âm CÙNG ngành (results/A_vi_kho, eval_matching.py --cap kho; bản tiếng Anh ra 0.596). Giá trị cũ 0.31 học với cặp âm khác ngành nên ~99% ứng viên cùng ngành đều qua
+pass_threshold = 0.589        # điểm tổng tối thiểu để Đạt: F1 lớn nhất trên tập kiểm định tiếng Việt (cặp dương medium/strong + cặp âm CÙNG ngành, --cap kho) với b = 0,15 và luật must_min (bản tiếng Anh: 0,593). Giá trị cũ 0.31 học với cặp âm khác ngành nên ~99% ứng viên cùng ngành đều qua
 review_margin = 0.05          # điểm trong [pass_threshold − margin, pass_threshold) → cần nhà tuyển dụng xem xét lại
 
 # Email_Agent. Tài khoản SMTP đặt bằng biến môi trường SMTP_USER, SMTP_PASSWORD (Gmail: dùng App Password).

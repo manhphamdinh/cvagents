@@ -18,11 +18,11 @@ import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))  # thay cho PYTHONPATH=src (xem README)
 
-from cvagents.analysis import CVJDAnalysisAgent  # noqa: E402
+from cvagents.analysis import CVJDAnalysisAgent, scoring  # noqa: E402
 from cvagents.analysis.embedder import SentenceTransformerEmbedder, model_for_lang  # noqa: E402
 from cvagents.analysis.jd_parser import parse_jd  # noqa: E402
 from cvagents.collector import (  # noqa: E402
-    DUP, FAILED, INVALID, NEAR_DUP, NEW, SOURCE_LABEL, STATUS_LABEL as CSTATUS, CollectedCV, CollectorStore,
+    DONE, DUP, FAILED, INVALID, NEAR_DUP, NEW, SOURCE_LABEL, STATUS_LABEL as CSTATUS, CollectedCV, CollectorStore,
     CVCollectorAgent, parse_times, setup_logging,
 )
 from cvagents.collector.changes import diff_lines  # noqa: E402
@@ -50,7 +50,7 @@ CCFG = CFG["collector"]
 LANG = {"vi": "Tiếng Việt", "en": "Tiếng Anh"}
 LANG_LC = {"vi": "tiếng Việt", "en": "tiếng Anh"}
 BAC_HOC = {1: "Trung cấp", 2: "Cao đẳng", 3: "Đại học", 4: "Thạc sĩ", 5: "Tiến sĩ"}
-THANH_PHAN = {"toan_van": ("Toàn văn", "w_fulltext"), "bat_buoc": ("Kỹ năng bắt buộc", "w_must"), "uu_tien": ("Kỹ năng ưu tiên", "w_nice"),
+THANH_PHAN = {"toan_van": ("Toàn văn", "w_fulltext"), "bat_buoc": ("Kỹ năng bắt buộc", "w_must"), "uu_tien": ("Kỹ năng ưu tiên", None),
               "ngu_nghia": ("Ngữ nghĩa", "w_semantic"), "kinh_nghiem": ("Kinh nghiệm", "w_experience"),
               "hoc_van": ("Học vấn", "w_education")}
 LOAI_YC = {"bat_buoc": "Bắt buộc", "uu_tien": "Ưu tiên", "khac": "Khác"}
@@ -382,7 +382,10 @@ def page_rank() -> None:
     results: list[CVResult] = ss.results
     if not results:
         page_header("Xếp hạng ứng viên", "Chưa có đợt đánh giá nào.")
-        st.page_link(PAGES["eval"], label="Đến trang Đánh giá hồ sơ", icon=":material/arrow_forward:")
+        show_flash()
+        with st.container(horizontal=True, vertical_alignment="center", gap="medium"):
+            st.page_link(PAGES["eval"], label="Đến trang Đánh giá hồ sơ", icon=":material/arrow_forward:")
+            clear_evaluation_button()
         return
     page_header("Xếp hạng ứng viên", f"Vị trí <b>{ss.vi_tri}</b> · JD {LANG_LC[ss.jd_lang]} · "
                                      "mô hình nhúng chọn theo ngôn ngữ từng CV")
@@ -392,6 +395,7 @@ def page_rank() -> None:
         if todo and st.button(f"Gửi thư mời cho {len(todo)} CV mới đạt", icon=":material/send:"):
             invite(todo)
             st.rerun()
+        clear_evaluation_button()
     counts = {s: sum(r.status == s for r in results) for s in STATUS_LABEL}
     cols = st.columns(5)
     cols[0].metric("Tổng hồ sơ", len(results), border=True)
@@ -426,6 +430,38 @@ def page_rank() -> None:
                            icon=":material/download:", width="stretch")
     if ev.selection.rows:
         show_detail(keys[ev.selection.rows[0]])
+
+
+def clear_evaluation_button() -> None:
+    """Xoá lịch sử đánh giá để chạy lại demo: kết quả xếp hạng, nhật ký thư đã gửi, trạng thái hộp thu thập."""
+    log, store = SentLog(), collector_store()
+    evaluated = len(store.all((DONE, FAILED)))
+    with st.popover("Xoá lịch sử đánh giá", icon=":material/delete_sweep:",
+                    disabled=not (ss.results or len(log) or evaluated)):
+        st.markdown(f"- Xoá kết quả xếp hạng hiện tại ({len(ss.results)} hồ sơ).\n"
+                    f"- Quên {len(log)} thư mời đã gửi: lần đánh giá sau gửi lại thư cho cùng CV và JD.\n"
+                    f"- Đưa {evaluated} hồ sơ đã đánh giá trong hộp thu thập về Chờ đánh giá.\n\n"
+                    "Sổ cái thu thập và thư nháp trong outbox được giữ nguyên. Không hoàn tác được.")
+        if st.button("Xoá", type="primary", icon=":material/delete:", key="confirm_clear_eval"):
+            log.clear()
+            n = store.reset_evaluated()
+            ss.update(results=[], nav=ss.nav + 1,
+                      flash=[("success", f"Đã xoá lịch sử đánh giá; {n} hồ sơ trong hộp thu thập chờ đánh giá lại.")])
+            st.rerun()
+
+
+def clear_collect_button(store: CollectorStore) -> None:
+    """Xoá lịch sử thu thập để chạy lại demo: lần thu thập sau đọc lại mọi nguồn như lần đầu."""
+    with st.popover("Xoá lịch sử thu thập", icon=":material/delete_sweep:", width="stretch"):
+        st.markdown("Xoá **toàn bộ** sổ cái của mọi nguồn: hồ sơ và tệp đã nhận, các lần chạy, trang đã crawl và các "
+                    "phiên bản trang. Lần thu thập sau đọc lại mọi nguồn như lần đầu (không còn bị coi là trùng). "
+                    "Kết quả xếp hạng và nhật ký thư đã gửi được giữ nguyên. Không hoàn tác được.")
+        if st.button("Xoá", type="primary", icon=":material/delete:", key="confirm_clear_collect"):
+            store.clear()
+            ss.col_last = None
+            ss.pop("_col_auto_at", None)
+            ss.flash = [("success", "Đã xoá lịch sử thu thập.")]
+            st.rerun()
 
 
 def _close_detail() -> None:
@@ -488,18 +524,26 @@ def detail_evaluation(r: CVResult) -> None:
     if r.lang and r.lang != ss.jd_lang:
         st.info(f"CV viết bằng {LANG_LC[r.lang]}, JD bằng {LANG_LC[ss.jd_lang]}: điểm dựa trên khả năng "
                 "đa ngôn ngữ của mô hình, nên xem kỹ bằng chứng.")
-    if rep.diem_thanh_phan:
-        wsum = sum(ACFG[THANH_PHAN[k][1]] for k in rep.diem_thanh_phan)
+    if parts := rep.diem_thanh_phan:
+        base = [k for k in parts if k != scoring.BONUS]  # kỹ năng ưu tiên là điểm cộng, ngoài trung bình
+        wsum = sum(ACFG[THANH_PHAN[k][1]] for k in base)
         # mọi thành phần hiện có đều trọng số 0 thì điểm tổng là trung bình cộng (như scoring.total_score)
-        wt = {k: ACFG[THANH_PHAN[k][1]] / wsum if wsum else 1 / len(rep.diem_thanh_phan) for k in rep.diem_thanh_phan}
+        wt = {k: ACFG[THANH_PHAN[k][1]] / wsum if wsum else 1 / len(base) for k in base}
+        scored = [k for k in parts if k == scoring.BONUS or wt[k] > 0]
         st.markdown("**Điểm thành phần**")
         st.dataframe(pd.DataFrame([{
-            "Thành phần": THANH_PHAN[k][0], "Điểm": v, "Trọng số": wt[k], "Đóng góp": wt[k] * v,
-        } for k, v in rep.diem_thanh_phan.items()]), hide_index=True, width="stretch", column_config={
+            "Thành phần": THANH_PHAN[k][0], "Điểm": parts[k], "Trọng số": wt.get(k),
+            "Đóng góp": wt[k] * parts[k] if k in wt else scoring.nice_bonus(parts),
+        } for k in scored]), hide_index=True, width="stretch", column_config={
             "Điểm": st.column_config.ProgressColumn(min_value=0.0, max_value=1.0, format="%.2f"),
             "Trọng số": st.column_config.NumberColumn(format="%.2f"),
             "Đóng góp": st.column_config.NumberColumn(format="%.3f")})
-        st.caption("Trọng số được chuẩn hoá lại trên các thành phần mà JD có yêu cầu; điểm tổng = tổng cột Đóng góp.")
+        st.caption("Trọng số được chuẩn hoá lại trên các thành phần mà JD có yêu cầu. Kỹ năng ưu tiên là điểm cộng "
+                   f"({ACFG['nice_bonus_per_skill']:g} mỗi kỹ năng, tối đa {ACFG['nice_bonus_cap']:g}), không có trọng số; "
+                   "điểm tổng = tổng cột Đóng góp, tối đa 1.")
+        if info := [k for k in parts if k not in scored]:
+            st.caption("Tham khảo, không tính vào điểm: " + " · ".join(f"{THANH_PHAN[k][0].lower()} {parts[k]:.2f}"
+                                                                      for k in info))
     st.markdown("**Đối chiếu từng yêu cầu**")
     st.dataframe(pd.DataFrame([{
         "Đạt": "✅" if m.dat else "❌", "Yêu cầu": m.yeu_cau, "Loại": LOAI_YC.get(m.loai, m.loai),
@@ -753,6 +797,7 @@ def page_collect() -> None:
         if st.button("Thu thập ngay", type="primary", icon=":material/download:", width="stretch"):
             run_collect()
             st.rerun()
+        clear_collect_button(store)
         if ss.col_auto:
             auto_collect()
 

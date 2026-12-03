@@ -10,13 +10,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import sqlite3
 import threading
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from cvagents.collector.models import ACCEPTED, CollectedCV, PageVersion, RunReport, SourceStats
+from cvagents.collector.models import (ACCEPTED, DONE, FAILED, NEW, CollectedCV, PageVersion, RunReport,
+                                       SourceStats)
 from cvagents.common.config import load_config
 
 _COLS = [c for c in CollectedCV.model_fields if c != "id"]
@@ -202,6 +204,22 @@ class CollectorStore:
                     Path(path + ext).unlink(missing_ok=True)
             self.db.execute(f"DELETE {old_pages}", (cutoff,))
         return len(old)
+
+    def clear(self) -> None:
+        """Xoá toàn bộ lịch sử thu thập (để chạy lại demo từ đầu): hồ sơ và tệp đã nhận, trạng thái tăng dần của mọi
+        nguồn, các lần chạy, trang đã crawl và phiên bản trang. Lần chạy kế tiếp được đánh số lại từ #1."""
+        with self._lock, self.db:
+            for table in ("cv", "state", "runs", "trang", "phien_ban", "sqlite_sequence"):
+                self.db.execute(f"DELETE FROM {table}")
+        shutil.rmtree(self.files, ignore_errors=True)
+        shutil.rmtree(self.pages, ignore_errors=True)
+        self.files.mkdir(parents=True, exist_ok=True)
+
+    def reset_evaluated(self) -> int:
+        """Đưa hồ sơ đã qua CV_Extractor (đã đánh giá / lỗi xử lý) về chờ đánh giá; trả về số hồ sơ."""
+        with self._lock, self.db:
+            return self.db.execute("UPDATE cv SET trang_thai = ? WHERE trang_thai IN (?, ?)",
+                                   (NEW, DONE, FAILED)).rowcount
 
 
 def now_iso() -> str:

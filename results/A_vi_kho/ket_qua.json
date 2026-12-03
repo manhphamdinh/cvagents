@@ -1,0 +1,47 @@
+{
+  "lang": "vi",
+  "ft_model": "/content/drive/MyDrive/khoaluan_goc/code/models/vn-embedding-cvjd-vi",
+  "n_val": 2000,
+  "n_test": 5000,
+  "ket_qua": [
+    {
+      "spearman": 0.5008251072794362,
+      "accuracy": 0.681,
+      "precision": 0.6459434255517563,
+      "recall": 0.8200473559589582,
+      "f1": 0.7226569292296992,
+      "mcc": 0.37383737006818746,
+      "ap": 0.7631012282948119,
+      "roc_auc": 0.7538283880986628,
+      "nguong": 0.5886412858963013,
+      "cau_hinh": "KB3",
+      "mo_ta": "+ tinh chỉnh trên dữ liệu CV–JD",
+      "giay_moi_cap": 0.008497504442800004,
+      "ty_le_jd_khong_co_yeu_cau": null
+    },
+    {
+      "spearman": 0.5018481931252163,
+      "accuracy": 0.6906,
+      "precision": 0.6589371980676328,
+      "recall": 0.8074191002367798,
+      "f1": 0.7256605781166874,
+      "mcc": 0.3895218028045782,
+      "ap": 0.7639642376632402,
+      "roc_auc": 0.7547244738386811,
+      "nguong": 0.5948214729645742,
+      "cau_hinh": "KB4",
+      "mo_ta": "+ đối sánh theo yêu cầu, điểm tổng hợp (đầy đủ)",
+      "giay_moi_cap": 0.07692172505559992,
+      "ty_le_jd_khong_co_yeu_cau": 0.0052,
+      "phien_ban": 7,
+      "trong_so": {
+        "toan_van": 0.9643,
+        "bat_buoc": 0.001,
+        "uu_tien": 0.0,
+        "ngu_nghia": 0.0,
+        "kinh_nghiem": 0.0001,
+        "hoc_van": 0.0345
+      }
+    }
+  ]
+}

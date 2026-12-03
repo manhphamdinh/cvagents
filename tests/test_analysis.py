@@ -83,3 +83,34 @@ def test_rank_orders_by_score():
     agent = CVJDAnalysisAgent(embedder=HashingEmbedder())
     ranked = agent.rank([cv(["Excel"]), cv(["Python", "FastAPI", "PostgreSQL"], 30)], JD_TEXT)
     assert ranked[0].diem_tong >= ranked[1].diem_tong
+
+
+def test_nice_skills_are_a_capped_bonus_not_a_penalty():
+    from cvagents.analysis import scoring
+    from cvagents.common.config import load_config
+    from cvagents.common.schemas import JobDescription, RequirementMatch
+    cfg = load_config()["analysis"]
+    w = {"toan_van": 0.7, "bat_buoc": 0.3, "ngu_nghia": 0.0, "kinh_nghiem": 0.0, "hoc_van": 0.0}
+    base = {"toan_van": 0.6, "bat_buoc": 1.0}
+    s0 = scoring.total_score(base, w)
+    assert s0 == pytest.approx(0.72)
+    assert scoring.total_score({**base, "uu_tien": 0.0}, w) == pytest.approx(s0)  # thiếu kỹ năng ưu tiên: không bị trừ
+
+    def nice(n_met, n_total):
+        ms = [RequirementMatch(yeu_cau=f"k{i}", loai="uu_tien", cosine=1.0, dat=i < n_met) for i in range(n_total)]
+        return scoring.component_scores(CVProfile(), JobDescription(), ms)["uu_tien"]
+
+    one = scoring.total_score({**base, "uu_tien": nice(1, 10)}, w)
+    assert one == pytest.approx(s0 + cfg["nice_bonus_per_skill"])  # cộng theo số kỹ năng, không theo tỷ lệ trên 10
+    many = scoring.total_score({**base, "uu_tien": nice(10, 10)}, w)
+    assert many == pytest.approx(s0 + cfg["nice_bonus_cap"])  # không vượt trần
+    assert scoring.total_score({"toan_van": 0.99, "uu_tien": 1.0}, w) == 1.0  # S tối đa 1
+
+
+def test_scan_skills_ignores_common_words_in_context():
+    from cvagents.analysis.jd_parser import scan_skills
+    assert "Excel" not in scan_skills("I excel in teamwork and excel at deadlines")   # động từ "giỏi về"
+    assert "Excel" in scan_skills("Tools: Excel, SQL") and "Excel" in scan_skills("advanced excel skills")
+    assert "C" not in scan_skills("VALID CALIFORNIA CLASS C DRIVER'S LICENSE")       # bằng lái hạng C
+    assert "C" not in scan_skills("Có bằng lái xe hạng C")
+    assert "C" in scan_skills("CSS, HTML, SQL, EDI, C, AND SQL SERVER SOFTWARE")

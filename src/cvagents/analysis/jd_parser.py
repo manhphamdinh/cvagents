@@ -16,6 +16,12 @@ _OR = re.compile(r"\b(hoac|or)\b")
 ALT = " hoặc "  # một yêu cầu có nhiều lựa chọn: "SQL Server hoặc PostgreSQL"
 # bí danh trùng với từ thường ("go", "rest", chữ cái C/R …): chỉ khớp đúng chữ hoa / thường
 _CASE_SENSITIVE = {"c", "r", "go", "rest", "ml"}
+# bí danh trùng với từ thường trong một ngữ cảnh cụ thể → (điều kiện trước, điều kiện sau) không được thoả:
+# động từ "excel in / excel at" (giỏi về) không phải Excel; bằng lái "class C" / "hạng C" không phải ngôn ngữ C
+_NOT_SKILL = {
+    "excel": ("", r"(?!\s+(?:in|at)\b)"),
+    "c": (r"(?<!(?i:class)\s)(?<!(?i:hạng)\s)", ""),
+}
 
 
 def scan_skills(text: str) -> list[str]:
@@ -24,7 +30,9 @@ def scan_skills(text: str) -> list[str]:
     forms = sorted(((a, g) for g, fs in ent.gazetteer().items() for a in fs), key=lambda x: -len(x[0]))
     buf, first = text, {}
     for a, g in forms:
-        pat = re.compile(rf"(?<![\w+#.]){re.escape(a)}(?![\w+#])", 0 if a.lower() in _CASE_SENSITIVE else re.I)
+        pre, post = _NOT_SKILL.get(a.lower(), ("", ""))
+        pat = re.compile(rf"{pre}(?<![\w+#.]){re.escape(a)}(?![\w+#]){post}",
+                         0 if a.lower() in _CASE_SENSITIVE else re.I)
         for m in pat.finditer(buf):
             first[g] = min(first.get(g, m.start()), m.start())
         buf = pat.sub(lambda m: " " * len(m.group()), buf)

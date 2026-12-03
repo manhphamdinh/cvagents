@@ -34,6 +34,11 @@ Ngưỡng phân loại của mỗi cấu hình được chọn trên tập kiể
 
 Độ đo: Spearman giữa điểm và nhãn final_score; Accuracy, Precision, Recall, F1, MCC tại ngưỡng đã chọn; AP và ROC-AUC
 (không phụ thuộc ngưỡng); thời gian trung bình mỗi cặp. Kết quả: <out>/ket_qua.csv, ket_qua.json, diem_tung_cap.csv.
+Với KB4, <out>/trong_so_kb4.json có thêm: tim_trong_so (AP kiểm định của vòng tìm thô và của từng thành phần dùng
+riêng) và luat_bat_buoc (độ đo khi áp luật must_min như hệ thống triển khai, tỷ lệ cặp dương/âm bị luật loại);
+<out>/duong_danh_doi.csv: độ đo theo trọng số kỹ năng bắt buộc b (xem hàm sweep); <out>/thanh_phan_kb4.npz: ma trận
+điểm thành phần, để quét lại trên CPU sau khi sửa config.toml:
+    python scripts/eval_matching.py --lang vi --out results/A_vi_kho --sweep-only
 
 Cần: pip install sentence-transformers scikit-learn pandas huggingface_hub  (và gói cvagents: thư mục src/ của dự án)
 Chạy thử nhanh không cần GPU/mô hình: --embedder hashing --max-test 200 --max-val 200
@@ -66,11 +71,21 @@ NAMES = {
 }
 DATA_DIR: Path | None = None
 PAIRING = "goc"  # goc: dương = mọi cặp trong matches.csv, âm = khác ngành; kho: dương = medium/strong, âm = cùng ngành
-KB4_VERSION = 4  # 2: tách bản ghi phẳng thành các mục; 3: thêm thành phần toàn văn, trọng số học trên tập kiểm định;
-                 # 4: thành phần toàn văn tính trên văn bản gốc của bản ghi, không trên bản đã dựng lại
+KB4_VERSION = 7  # 2: tách bản ghi phẳng thành các mục; 3: thêm thành phần toàn văn, trọng số học trên tập kiểm định;
+                 # 4: thành phần toàn văn tính trên văn bản gốc của bản ghi, không trên bản đã dựng lại;
+                 # 5: thêm vòng tìm tinh quanh bộ trọng số tốt nhất, đánh giá thêm khi áp luật kỹ năng bắt buộc;
+                 # 6: kỹ năng ưu tiên thành điểm cộng có trần, lưu ma trận điểm thành phần, quét đường đánh đổi;
+                 # 7: bỏ "excel in/at" (động từ) và "class/hạng C" (bằng lái) khỏi khớp kỹ năng; đo cấu hình triển khai
 PARTS = ["toan_van", "bat_buoc", "uu_tien", "ngu_nghia", "kinh_nghiem", "hoc_van"]
+NICE = PARTS.index("uu_tien")  # điểm cộng, không có trọng số (scoring.nice_bonus)
+SWEEP_MUST = (0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5)  # các trọng số kỹ năng bắt buộc b của đường đánh đổi
+NPZ = "thanh_phan_kb4.npz"  # ma trận điểm thành phần của KB4 trên tập kiểm định và kiểm tra
 N_WEIGHT_SAMPLES = 5000
+N_LOCAL_SAMPLES = 2000            # số mẫu mỗi vòng tìm tinh
+LOCAL_CONC = (20, 100, 500)       # độ tập trung Dirichlet quanh bộ tốt nhất ở từng vòng tìm tinh (tăng dần = bước nhỏ dần)
+MIX_EPS = (0.01, 0.02, 0.05, 0.1, 0.2)  # (1 − ε)·w* + ε·e_j: dịch bộ tốt nhất về phía từng thành phần
 # bộ trọng số khởi tạo chọn tay (trước khi học), giữ cố định để kết quả "trọng số khởi tạo" tái lập được
+# (uu_tien: giữ để tái lập bảng cũ, nay không dùng vì kỹ năng ưu tiên đã thành điểm cộng)
 HAND_WEIGHTS = {"toan_van": 0.30, "bat_buoc": 0.40, "uu_tien": 0.10, "ngu_nghia": 0.25, "kinh_nghiem": 0.15, "hoc_van": 0.10}
 
 
@@ -357,32 +372,129 @@ class Scorer:
 
 def total_scores(P: np.ndarray, W: np.ndarray) -> np.ndarray:
     """Điểm tổng S như scoring.total_score, cho nhiều cặp (P: n × 6) và nhiều bộ trọng số (W: m × 6) → n × m.
-    Trọng số được chuẩn hoá lại trên các thành phần có mặt của từng cặp."""
+    Trọng số được chuẩn hoá lại trên các thành phần có mặt của từng cặp. Kỹ năng ưu tiên không vào trung bình (cột của
+    nó trong W bị bỏ qua) mà là điểm cộng nice_bonus_cap · P[:, uu_tien]; S tối đa 1."""
+    W = W.copy()
+    W[:, NICE] = 0.0
     have = ~np.isnan(P)
     num = np.nan_to_num(P) @ W.T
     den = have.astype(float) @ W.T
-    return np.where(den > 0, num / np.clip(den, 1e-12, None), 0.0)
+    s = np.where(den > 0, num / np.clip(den, 1e-12, None), 0.0)
+    bonus = acfg("nice_bonus_cap") * np.nan_to_num(P[:, NICE])
+    return np.minimum(s + bonus[:, None], 1.0)
 
 
-def fit_weights(P: np.ndarray, y: np.ndarray, seed: int = SEED) -> tuple[dict[str, float], float]:
-    """Chọn bộ trọng số (không âm, tổng 1) cho AP lớn nhất trên tập kiểm định: tìm kiếm ngẫu nhiên trên đơn hình
-    (phân phối Dirichlet), kèm bộ trọng số chọn tay trong config.toml làm một ứng viên."""
+def _ap_all(P: np.ndarray, y: np.ndarray, W: np.ndarray) -> np.ndarray:
     from sklearn.metrics import average_precision_score
-    rng = np.random.default_rng(seed)
-    hand = np.array([[HAND_WEIGHTS[k] for k in PARTS]])
-    W = np.vstack([hand / hand.sum(), np.eye(len(PARTS)), rng.dirichlet(np.ones(len(PARTS)), N_WEIGHT_SAMPLES)])
     S = total_scores(P, W)
-    ap = np.array([average_precision_score(y, S[:, i]) for i in range(len(W))])
-    best = int(np.argmax(ap))
-    return {k: round(float(v), 4) for k, v in zip(PARTS, W[best])}, float(ap[best])
+    return np.array([average_precision_score(y, S[:, i]) for i in range(len(W))])
+
+
+def fit_weights(P: np.ndarray, y: np.ndarray, seed: int = SEED) -> tuple[dict[str, float], float, dict[str, float]]:
+    """Chọn bộ trọng số (không âm, tổng 1) cho AP lớn nhất trên tập kiểm định.
+
+    Chỉ học trọng số của năm thành phần trong trung bình; kỹ năng ưu tiên là điểm cộng cố định theo config.toml.
+    Vòng thô: tìm kiếm ngẫu nhiên trên đơn hình (Dirichlet(1)), kèm bộ chọn tay và năm bộ chỉ một thành phần.
+    Vòng tinh: Dirichlet(1) gần như không lấy mẫu sát đỉnh hay sát cạnh của đơn hình (vd. 0,95 / 0,05 / 0 …), nên nếu
+    vòng thô dừng ở một đỉnh thì chưa biết đó là cực trị thật hay do lấy mẫu thưa. Mỗi vòng tinh lấy mẫu Dirichlet tập
+    trung quanh bộ tốt nhất w* (α = c·w* + 1, c tăng dần) và thử (1 − ε)·w* + ε·e_j cho từng thành phần j."""
+    rng = np.random.default_rng(seed)
+    base = [i for i in range(len(PARTS)) if i != NICE]
+    n = len(base)
+
+    def full(Wb: np.ndarray) -> np.ndarray:  # thêm cột kỹ năng ưu tiên (= 0) để đủ sáu cột như P
+        W = np.zeros((len(Wb), len(PARTS)))
+        W[:, base] = Wb
+        return W
+
+    hand = np.array([[HAND_WEIGHTS[PARTS[i]] for i in base]])
+    Wb = np.vstack([hand / hand.sum(), np.eye(n), rng.dirichlet(np.ones(n), N_WEIGHT_SAMPLES)])
+    ap = _ap_all(P, y, full(Wb))
+    best, best_ap = Wb[int(np.argmax(ap))], float(ap.max())
+    info = {"ap_vong_tho": best_ap, **{f"ap_chi_{PARTS[i]}": float(ap[1 + j]) for j, i in enumerate(base)}}
+    for c in LOCAL_CONC:
+        Wb = np.vstack([rng.dirichlet(c * best + 1, N_LOCAL_SAMPLES),
+                        [(1 - e) * best + e * np.eye(n)[j] for e in MIX_EPS for j in range(n)]])
+        ap = _ap_all(P, y, full(Wb))
+        if ap.max() > best_ap:
+            best, best_ap = Wb[int(np.argmax(ap))], float(ap.max())
+    return {k: round(float(v), 4) for k, v in zip(PARTS, full(best[None])[0])}, best_ap, info
+
+
+def must_ok(P: np.ndarray, full: bool = False) -> np.ndarray:
+    """Cặp qua luật kỹ năng bắt buộc như screening.screening_status: tỷ lệ đáp ứng ≥ must_min.
+    full=True: đáp ứng hết kỹ năng bắt buộc (điều kiện để được Đạt và gửi thư mời tự động; cặp thiếu một phần chỉ được
+    tối đa Cần xem xét lại). JD không có kỹ năng bắt buộc (NaN) thì luật không tác động."""
+    c = P[:, PARTS.index("bat_buoc")]
+    return np.isnan(c) | (c >= (1.0 if full else acfg("must_min")))
+
+
+def must_rule(P: np.ndarray, s: np.ndarray, full: bool = False) -> np.ndarray:
+    """Điểm sau luật: cặp bị loại nhận −1, thấp hơn mọi điểm tổng S ∈ [0, 1], nên Không đạt ở mọi ngưỡng S ≥ 0."""
+    return np.where(must_ok(P, full), s, -1.0)
+
+
+def acfg(key: str) -> float:
+    from cvagents.common.config import load_config
+    return float(load_config()["analysis"][key])
+
+
+def sweep(P_val: np.ndarray, y_val: np.ndarray, P_test: np.ndarray, test: pd.DataFrame) -> pd.DataFrame:
+    """Đường đánh đổi theo trọng số kỹ năng bắt buộc b: S = (1 − b)·toàn văn + b·bắt buộc (chuẩn hoá lại khi JD không
+    có kỹ năng bắt buộc) + điểm cộng kỹ năng ưu tiên, rồi áp luật must_min như hệ thống triển khai. Với mỗi b, ngưỡng
+    chọn trên tập kiểm định (F1 lớn nhất) rồi cố định trên tập kiểm tra; cột *_khong_luat là cùng bộ trọng số khi chưa
+    áp luật, để tách tác động của trọng số với tác động của luật."""
+    rows = []
+    for b in SWEEP_MUST:
+        w = np.zeros((1, len(PARTS)))
+        w[0, PARTS.index("toan_van")], w[0, PARTS.index("bat_buoc")] = 1 - b, b
+        sv, st = total_scores(P_val, w)[:, 0], total_scores(P_test, w)[:, 0]
+        m = metrics(must_rule(P_test, st), test, best_threshold(must_rule(P_val, sv), y_val, min_thr=0.0))
+        m0 = metrics(st, test, best_threshold(sv, y_val))
+        rows.append({"w_must": b, "w_fulltext": 1 - b, **m,
+                     **{f"{k}_khong_luat": m0[k] for k in ("f1", "mcc", "ap", "nguong")}})
+    return pd.DataFrame(rows)
+
+
+def save_sweep(table: pd.DataFrame, out: Path) -> None:
+    table.to_csv(out / "duong_danh_doi.csv", index=False, encoding="utf-8-sig", float_format="%.4f")
+    print(f"\nĐường đánh đổi theo trọng số kỹ năng bắt buộc (có luật must_min = {acfg('must_min')}, điểm cộng ưu tiên "
+          f"{acfg('nice_bonus_per_skill'):g}/kỹ năng, tối đa {acfg('nice_bonus_cap'):g}):")
+    cols = ["w_must", "w_fulltext", "f1", "mcc", "precision", "recall", "ap", "roc_auc", "nguong", "f1_khong_luat",
+            "ap_khong_luat"]
+    print(table[cols].to_string(index=False, float_format=lambda v: f"{v:.4f}"))
+    print(f"Đã lưu {out / 'duong_danh_doi.csv'}")
+
+
+def deployed(P_test: np.ndarray, test: pd.DataFrame, out: Path) -> None:
+    """Độ đo của đúng cấu hình triển khai trong config.toml: trọng số scoring.weights(), điểm cộng kỹ năng ưu tiên,
+    luật must_min và ngưỡng pass_threshold cố định (không chọn lại). dat_tu_dong: chỉ tính cặp đáp ứng hết kỹ năng bắt
+    buộc (được gửi thư mời tự động); luat_loai: mọi cặp qua must_min và có S ≥ τS."""
+    from cvagents.analysis.scoring import weights
+    cfg = weights()
+    w = np.array([[cfg.get(k, 0.0) for k in PARTS]])
+    s, thr = total_scores(P_test, w)[:, 0], acfg("pass_threshold")
+    res = {"trong_so": cfg, "nguong": thr, "must_min": acfg("must_min"),
+           "nice_bonus": [acfg("nice_bonus_per_skill"), acfg("nice_bonus_cap")],
+           "khong_luat": metrics(s, test, thr), "luat_loai": metrics(must_rule(P_test, s), test, thr),
+           "dat_tu_dong": metrics(must_rule(P_test, s, full=True), test, thr)}
+    (out / "trien_khai.json").write_text(json.dumps(res, ensure_ascii=False, indent=2, default=float), encoding="utf-8")
+    print(f"\nCấu hình triển khai (config.toml: {cfg}, τS = {thr}):")
+    for k in ("khong_luat", "luat_loai", "dat_tu_dong"):
+        print(f"  {k}:", {a: round(float(b), 4) for a, b in res[k].items()})
+    print(f"Đã lưu {out / 'trien_khai.json'}")
 
 
 # ---------------------------------------------------------------- độ đo
-def best_threshold(scores: np.ndarray, y: np.ndarray) -> float:
+def best_threshold(scores: np.ndarray, y: np.ndarray, min_thr: float | None = None) -> float:
+    """Ngưỡng có F1 lớn nhất. min_thr: chỉ xét ngưỡng ≥ min_thr (với điểm đã áp luật, min_thr = 0 để cặp bị luật loại,
+    điểm −1, không bao giờ được tính là Đạt)."""
     from sklearn.metrics import precision_recall_curve
     p, r, t = precision_recall_curve(y, scores)
-    f = 2 * p * r / np.clip(p + r, 1e-12, None)
-    return float(t[int(np.argmax(f[:-1]))]) if len(t) else 0.5
+    f = 2 * p[:-1] * r[:-1] / np.clip(p[:-1] + r[:-1], 1e-12, None)
+    if min_thr is not None:
+        f = np.where(t >= min_thr, f, -1.0)
+    return float(t[int(np.argmax(f))]) if len(t) else 0.5
 
 
 def metrics(scores: np.ndarray, df: pd.DataFrame, thr: float) -> dict[str, float]:
@@ -415,6 +527,9 @@ def main() -> None:
     ap.add_argument("--redo", action="store_true", help="chạy lại cả các cấu hình đã có kết quả trong --out")
     ap.add_argument("--cap", choices=["goc", "kho"], default="goc",
                     help="cách dựng cặp: goc (âm khác ngành, như khi tinh chỉnh) | kho (dương medium/strong, âm cùng ngành)")
+    ap.add_argument("--sweep-only", action="store_true",
+                    help=f"chỉ quét lại đường đánh đổi từ <out>/{NPZ} của lần chạy KB4 trước (CPU, vài giây; "
+                         "dùng must_min và điểm cộng kỹ năng ưu tiên hiện có trong config.toml)")
     args = ap.parse_args()
     PAIRING = args.cap
     DATA_DIR = Path(args.data_dir) if args.data_dir else None
@@ -422,6 +537,13 @@ def main() -> None:
     args.ft_model = args.ft_model or str(root / "models" / ("vn-embedding-cvjd-vi" if args.lang == "vi" else "vn-embedding-cvjd"))
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+    if args.sweep_only:
+        z = np.load(out / NPZ)
+        assert list(z["parts"]) == PARTS, f"{NPZ} được lưu với thứ tự thành phần khác: {list(z['parts'])}"
+        test = pd.DataFrame({"final_score": z["final_score_test"]})
+        save_sweep(sweep(z["P_val"], z["y_val"], z["P_test"], test), out)
+        deployed(z["P_test"], test, out)
+        return
 
     train, val, test = load_splits()
     val, test = val.head(args.max_val), test.head(args.max_test)
@@ -464,12 +586,15 @@ def main() -> None:
         extra = {}
         if cfg == "KB4":
             P_val = scorer.score(cfg, val)
-            w, ap_val = fit_weights(P_val, y_val)
+            w, ap_val, fit_info = fit_weights(P_val, y_val)
             W = np.array([[w[k] for k in PARTS]])
             hand = np.array([[HAND_WEIGHTS[k] for k in PARTS]])
-            thr = best_threshold(total_scores(P_val, W)[:, 0], y_val)
+            s_val = total_scores(P_val, W)[:, 0]
+            thr = best_threshold(s_val, y_val)
+            thr_rule = best_threshold(must_rule(P_val, s_val), y_val, min_thr=0.0)
             thr_hand = best_threshold(total_scores(P_val, hand)[:, 0], y_val)
-            print("Trọng số học trên tập kiểm định:", w, f"(AP kiểm định {ap_val:.4f})")
+            print("Trọng số học trên tập kiểm định:", w, f"(AP kiểm định {ap_val:.4f}; vòng thô "
+                  f"{fit_info['ap_vong_tho']:.4f}; chỉ toàn văn {fit_info['ap_chi_toan_van']:.4f})")
         else:
             thr = best_threshold(scorer.score(cfg, val), y_val)
         scorer.no_req = 0
@@ -491,12 +616,34 @@ def main() -> None:
                     m_only[name] = {"ty_le_co": float(ok.mean()),
                                     "ap": float(average_precision_score(yk, col[ok])) if 0 < yk.sum() < len(yk) else None,
                                     "spearman": float(spearmanr(col[ok], test.final_score.to_numpy()[ok]).correlation)}
-            extra = {"trong_so": w, "ap_kiem_dinh": ap_val,
+            # hệ thống triển khai = điểm tổng + luật kỹ năng bắt buộc. Ngưỡng giữ nguyên τS học khi chưa áp luật (giá trị
+            # trong config.toml); thêm một lần chọn lại ngưỡng trên tập kiểm định khi đã áp luật để so sánh
+            y_test = (test.final_score.to_numpy() > 0).astype(int)
+            loai = ~must_ok(P_test)
+            rule = {
+                "must_min": acfg("must_min"),
+                "ty_le_cap_bi_loai": float(loai.mean()),
+                "ty_le_cap_duong_bi_loai": float(loai[y_test == 1].mean()),
+                "ty_le_cap_am_bi_loai": float(loai[y_test == 0].mean()),
+                "luat_loai": metrics(must_rule(P_test, s), test, thr),
+                "luat_loai_chon_lai_nguong": metrics(must_rule(P_test, s), test, thr_rule),
+                "dat_tu_dong": metrics(must_rule(P_test, s, full=True), test, thr),
+            }
+            extra = {"trong_so": w, "ap_kiem_dinh": ap_val, "tim_trong_so": fit_info,
                      "trong_so_chon_tay": {k: float(v) for k, v in zip(PARTS, hand[0])},
                      "ket_qua_trong_so_chon_tay": {k: v for k, v in m_hand.items()},
-                     "tung_thanh_phan": m_only}
+                     "tung_thanh_phan": m_only, "luat_bat_buoc": rule}
             (out / "trong_so_kb4.json").write_text(json.dumps(extra, ensure_ascii=False, indent=2), encoding="utf-8")
             print("Với trọng số chọn tay:", {k: round(v, 4) for k, v in m_hand.items()})
+            print(f"Luật kỹ năng bắt buộc (must_min = {rule['must_min']}) loại {rule['ty_le_cap_bi_loai']:.1%} cặp kiểm "
+                  f"tra: {rule['ty_le_cap_duong_bi_loai']:.1%} cặp dương, {rule['ty_le_cap_am_bi_loai']:.1%} cặp âm")
+            for k in ("luat_loai", "luat_loai_chon_lai_nguong", "dat_tu_dong"):
+                print(f"  {k}:", {a: round(b, 4) for a, b in rule[k].items()})
+            # lưu ma trận điểm thành phần để chỉnh trọng số / quét lại trên CPU mà không chạy lại KB4 (--sweep-only)
+            np.savez_compressed(out / NPZ, P_val=P_val, y_val=y_val, P_test=P_test,
+                                final_score_test=test.final_score.to_numpy(), parts=np.array(PARTS))
+            save_sweep(sweep(P_val, y_val, P_test, test), out)
+            deployed(P_test, test, out)
         m = metrics(s, test, thr)
         m.update({"cau_hinh": cfg, "mo_ta": NAMES[cfg], "giay_moi_cap": dt,
                   "ty_le_jd_khong_co_yeu_cau": scorer.no_req / len(test) if cfg == "KB4" else None})

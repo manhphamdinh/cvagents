@@ -144,3 +144,11 @@ class SentLog:
         self._keys.add(key)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps(sorted(self._keys), indent=1), encoding="utf-8")
+
+    def __len__(self) -> int:
+        return len(self._keys)
+
+    def clear(self) -> None:
+        """Quên mọi thư đã gửi (chạy lại demo): lần đánh giá sau gửi lại thư mời cho cùng CV và JD."""
+        self._keys.clear()
+        self.path.unlink(missing_ok=True)

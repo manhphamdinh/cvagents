@@ -391,11 +391,13 @@ khác lần trước. Xem lại phiên bản và khác biệt ở trang Thu th�
 | `jd_parser.py` | JD → yêu cầu bắt buộc / ưu tiên / kinh nghiệm / học vấn |
 | `embedder.py` | Vietnamese_Embedding (BGE-M3) + bộ nhớ đệm; chọn mô hình theo ngôn ngữ JD; `HashingEmbedder` cho kiểm thử |
 | `matching.py` | cosine giữa từng yêu cầu và bằng chứng trong CV; kỹ năng khớp chính xác hoặc theo bí danh |
-| `scoring.py` | sáu điểm thành phần (toàn văn, bắt buộc, ưu tiên, ngữ nghĩa, kinh nghiệm, học vấn), điểm tổng và phân loại |
+| `scoring.py` | điểm thành phần (toàn văn, bắt buộc, ưu tiên, ngữ nghĩa, kinh nghiệm, học vấn), điểm tổng và luật kỹ năng bắt buộc |
 
-Sáu trọng số được học trên tập kiểm định có cặp âm cùng ngành. Cả bản tiếng Việt và tiếng Anh đều cho trọng số toàn văn
-bằng 1,0, vì nhãn của bộ dữ liệu không dựa vào kỹ năng. Kỹ năng bắt buộc vẫn được tính, hiển thị và tác động qua luật
-`must_min`.
+Điểm tổng S = 0,85 · toàn văn + 0,15 · tỷ lệ kỹ năng bắt buộc đáp ứng (chuẩn hoá lại khi JD không có kỹ năng bắt buộc)
++ điểm cộng kỹ năng ưu tiên (0,02 mỗi kỹ năng, tối đa 0,06), tối đa 1; kèm luật loại `must_min`. Trọng số kỹ năng bắt buộc
+0,15 là mức lớn nhất trên đường đánh đổi (`eval_matching.py`, `duong_danh_doi.csv`) mà AP giảm không quá 0,02 ở cả hai
+ngôn ngữ; nếu để dữ liệu tự quyết, trọng số học được dồn gần hết vào toàn văn vì nhãn của bộ dữ liệu không dựa vào kỹ
+năng. Ngữ nghĩa theo yêu cầu, kinh nghiệm và học vấn được tính và hiển thị để giải thích, không vào điểm.
 
 ### 11.4. Email_Agent
 
@@ -409,11 +411,12 @@ Mọi ngưỡng và trọng số nằm trong `src/cvagents/resources/config.toml
 | Mục | Khoá chính | Giá trị |
 |---|---|---|
 | `[extractor]` | `ocr_engine`, `tau_rho`, `tau_la`, `tau_td`, `tau_ocr`, `tau_skill` | easyocr, 200, 0,05, 0,60, 0,5, 90 |
-| `[analysis]` | `pass_threshold` (τS) | **0,589**: F1 lớn nhất của KB4 trên tập kiểm định tiếng Việt có cặp âm cùng ngành (bản tiếng Anh: 0,596) |
+| `[analysis]` | `pass_threshold` (τS) | **0,589**: F1 lớn nhất trên tập kiểm định tiếng Việt có cặp âm cùng ngành, với trọng số bên dưới và luật `must_min` (bản tiếng Anh: 0,593) |
 | | `review_margin` | 0,05 |
 | | `match_threshold` (τkh) | 0,60: cosine tối thiểu để coi một yêu cầu dạng câu được đáp ứng |
 | | `must_min` | 0,75: tỷ lệ kỹ năng bắt buộc tối thiểu |
-| | `w_fulltext` … `w_education` | 1,0 / 0 / 0 / 0 / 0 / 0 |
+| | `w_fulltext`, `w_must`; `w_semantic`, `w_experience`, `w_education` | 0,85, 0,15; 0 / 0 / 0 (chỉ hiển thị) |
+| | `nice_bonus_per_skill`, `nice_bonus_cap` | 0,02, 0,06: điểm cộng kỹ năng ưu tiên |
 | `[email]` | `smtp_host`, `smtp_port`, `cong_ty`, `nguoi_gui`, `outbox`, `sent_log` | |
 | `[collector]` | kích thước, số trang, Hamming SimHash/dHash, chu kỳ, số ngày lưu (`luu_toi_da_ngay` = 180), crawler | |
 
@@ -430,7 +433,7 @@ bản tiếng Việt do `translate_dataset.py` tạo:
 python scripts/eval_matching.py --lang en --out results/A_en
 python scripts/eval_matching.py --lang vi --data-dir data/cvjd_vi --out results/A_vi
 python scripts/compare_configs.py --dir results/A_vi --pairs KB2:KB1,KB3:KB2,KB4:KB3,KB4:KB1,KB4:BM25,KB4:VM
-python scripts/eval_pdf.py --lang vi --data-dir data/cvjd_vi --out results/pdf_vi --n-cv 200 --ket-qua-chinh results/A_vi/ket_qua.json
+python scripts/eval_pdf.py --lang vi --data-dir data/cvjd_vi --cap kho --out results/pdf_vi_kho --n-cv 200   :: cấu hình triển khai + luật bắt buộc
 python scripts/eval_collector.py --synthetic 90                   :: K3, CV tổng hợp
 python scripts/eval_collector.py --cv-dir data/k3_cv --extract    :: K3, CV thật (cần docling)
 ```

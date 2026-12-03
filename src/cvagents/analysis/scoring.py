@@ -19,8 +19,11 @@ def component_scores(cv: CVProfile, jd: JobDescription, ms: list[RequirementMatc
         out["toan_van"] = min(max(float(v[0] @ v[1]), 0.0), 1.0)
     if (c := _coverage(ms, "bat_buoc")) is not None:
         out["bat_buoc"] = c
-    if (c := _coverage(ms, "uu_tien")) is not None:
-        out["uu_tien"] = c
+    if nice := [m for m in ms if m.loai == "uu_tien"]:
+        # điểm cộng: mỗi kỹ năng ưu tiên đáp ứng cộng nice_bonus_per_skill, tổng không quá nice_bonus_cap;
+        # lưu dạng tỷ lệ so với trần (1 = đã đạt trần) để cùng thang [0, 1] với các thành phần khác
+        cfg = load_config()["analysis"]
+        out["uu_tien"] = min(sum(m.dat for m in nice) * cfg["nice_bonus_per_skill"] / cfg["nice_bonus_cap"], 1.0)
     sem = [m for m in ms if m.loai == "khac"] or ms
     if sem:  # tương đồng ngữ nghĩa: trung bình cosine tốt nhất của các yêu cầu dạng câu (không có thì mọi yêu cầu)
         out["ngu_nghia"] = sum(min(max(m.cosine, 0.0), 1.0) for m in sem) / len(sem)
@@ -32,11 +35,12 @@ def component_scores(cv: CVProfile, jd: JobDescription, ms: list[RequirementMatc
     return out
 
 
-_WEIGHT_KEY = {
+_WEIGHT_KEY = {  # các thành phần của trung bình có trọng số; kỹ năng ưu tiên là điểm cộng, nằm ngoài (nice_bonus)
     "toan_van": "w_fulltext",
-    "bat_buoc": "w_must", "uu_tien": "w_nice", "ngu_nghia": "w_semantic",
+    "bat_buoc": "w_must", "ngu_nghia": "w_semantic",
     "kinh_nghiem": "w_experience", "hoc_van": "w_education",
 }
+BONUS = "uu_tien"
 
 
 def weights() -> dict[str, float]:
@@ -54,9 +58,19 @@ def must_check(parts: dict[str, float]) -> tuple[bool, bool]:
     return c >= load_config()["analysis"]["must_min"], c >= 1.0
 
 
+def nice_bonus(parts: dict[str, float]) -> float:
+    """Điểm cộng kỹ năng ưu tiên: min(số kỹ năng ưu tiên đáp ứng × nice_bonus_per_skill, nice_bonus_cap)."""
+    return load_config()["analysis"]["nice_bonus_cap"] * parts.get(BONUS, 0.0)
+
+
 def total_score(parts: dict[str, float], w: dict[str, float] | None = None) -> float:
+    """S = trung bình có trọng số của các thành phần hiện có (trừ kỹ năng ưu tiên) + điểm cộng kỹ năng ưu tiên, tối đa 1.
+    Kỹ năng ưu tiên nằm ngoài trung bình nên CV không có kỹ năng ưu tiên nào cũng không bị kéo điểm xuống."""
     w = w or weights()
-    wsum = sum(w[k] for k in parts)
-    if not wsum:  # mọi thành phần hiện có đều trọng số 0 (vd. không có toàn văn khi trọng số học dồn hết vào đó)
-        return sum(parts.values()) / len(parts) if parts else 0.0
-    return sum(w[k] * v for k, v in parts.items()) / wsum
+    base = {k: v for k, v in parts.items() if k != BONUS}
+    wsum = sum(w[k] for k in base)
+    if wsum:
+        s = sum(w[k] * v for k, v in base.items()) / wsum
+    else:  # mọi thành phần hiện có đều trọng số 0 (vd. không có toàn văn khi trọng số học dồn hết vào đó)
+        s = sum(base.values()) / len(base) if base else 0.0
+    return min(s + nice_bonus(parts), 1.0)

@@ -422,3 +422,29 @@ def test_collector_logs_to_file(agent, tmp_path):
     for h in logging.getLogger("cvagents").handlers:
         h.flush()
     assert "khong_hop_le x.txt" in p.read_text(encoding="utf-8")
+
+
+def test_clear_forgets_everything_so_the_demo_can_run_again(agent, tmp_path):
+    d = tmp_path / "drop"
+    d.mkdir()
+    (d / "an.pdf").write_bytes(make_pdf(cv_text(1)))
+    (d / "binh.docx").write_bytes(make_docx(cv_text(2)))
+    src = FolderSource(d, settle=0)
+    assert agent.collect([src]).nguon[0].hop_le == 2
+    agent.store.add_page_version("http://x/", "web", b"<p>a</p>", "a", "s", 1.0)
+    agent.store.touch_page("http://x/", "web", 1.0)
+    agent.store.clear()
+    s = agent.store
+    assert s.all() == [] and s.runs() == [] and s.pages_seen() == [] and s.page_versions("http://x/") == []
+    assert list(s.files.iterdir()) == []
+    r = agent.collect([src])                                        # đọc lại như lần đầu, không bị coi là trùng
+    assert (r.id, r.nguon[0].thu, r.nguon[0].hop_le) == (1, 2, 2)
+
+
+def test_reset_evaluated_puts_processed_cvs_back_in_the_queue(agent):
+    a, b, c = (agent.ingest(inc(f"{i}.pdf", make_pdf(cv_text(i))))[0] for i in (1, 2, 3))
+    agent.mark(a, CVProfile(thong_tin_ca_nhan=Contact()))
+    agent.mark(b, None, error="hỏng")
+    assert {x.trang_thai for x in agent.store.all()} == {DONE, FAILED, NEW}
+    assert agent.store.reset_evaluated() == 2
+    assert {x.trang_thai for x in agent.store.all()} == {NEW}

@@ -93,3 +93,12 @@ def test_smtp_settings_from_env(monkeypatch):
     monkeypatch.setenv("SMTP_PASSWORD", "p")
     s = SmtpSettings.from_env()
     assert (s.user, s.host, s.port) == ("hr@x.vn", "smtp.gmail.com", 587)
+
+
+def test_sent_log_clear_forgets_sent_invites(tmp_path):
+    from cvagents.mailer import SentLog
+    log = SentLog(tmp_path / "log.json")
+    log.add("jd:cv:moi")
+    assert "jd:cv:moi" in SentLog(tmp_path / "log.json") and len(log) == 1
+    log.clear()
+    assert len(log) == 0 and "jd:cv:moi" not in SentLog(tmp_path / "log.json")
